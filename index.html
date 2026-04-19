@@ -652,6 +652,62 @@
             }
         }
     </style>
+
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp }                                          from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+        import { getAnalytics }                                           from "https://www.gstatic.com/firebasejs/10.12.0/firebase-analytics.js";
+        import { getFirestore, collection, addDoc, getDocs, query, where, doc, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+        import { getAuth, RecaptchaVerifier, signInWithPhoneNumber }     from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+        import { getStorage, ref, uploadBytes }                          from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
+
+        const firebaseConfig = {
+            apiKey:            "AIzaSyAK3x0iB0M_CyJsBmMSh3sRAsKauA4ueS8",
+            authDomain:        "gujarat-ex-gratia-portal-a692b.firebaseapp.com",
+            projectId:         "gujarat-ex-gratia-portal-a692b",
+            storageBucket:     "gujarat-ex-gratia-portal-a692b.firebasestorage.app",
+            messagingSenderId: "489264439327",
+            appId:             "1:489264439327:web:6e9e14852b33ece1ad352a",
+            measurementId:     "G-WY8PJCWYGR"
+        };
+
+        // Initialize Firebase
+        const app       = initializeApp(firebaseConfig);
+        const analytics = getAnalytics(app);
+        const db        = getFirestore(app);
+        const auth      = getAuth(app);
+        const storage   = getStorage(app);
+
+        // GLOBAL ACCESS — Firestore
+        window.db         = db;
+        window.addDoc     = addDoc;
+        window.getDocs    = getDocs;
+        window.collection = collection;
+        window.query      = query;
+        window.where      = where;
+        window.doc        = doc;
+        window.updateDoc  = updateDoc;
+
+        // GLOBAL ACCESS — Auth
+        window._auth                  = auth;
+        window._RecaptchaVerifier     = RecaptchaVerifier;
+        window._signInWithPhoneNumber = signInWithPhoneNumber;
+
+        // SAVE USER — callable from anywhere as window.saveUser(name, phone)
+        window.saveUser = async function (name, phone) {
+            await addDoc(collection(db, "users"), {
+                name,
+                phone,
+                createdAt: new Date().toISOString()
+            });
+        };
+
+        // UPLOAD FILE — callable from anywhere as window.uploadFile(file)
+        window.uploadFile = async function (file) {
+            const storageRef = ref(storage, "documents/" + file.name);
+            await uploadBytes(storageRef, file);
+        };
+    </script>
 </head>
 
 <body>
@@ -699,6 +755,10 @@
                         <label for="login-phone" style="text-align:left;">Mobile Number</label>
                         <input type="tel" id="login-phone" placeholder="Enter 10-digit mobile number" maxlength="10">
                     </div>
+
+                    <!-- reCAPTCHA renders here -->
+                    <div id="recaptcha-container" style="margin: 1rem 0; display:flex; justify-content:center;"></div>
+
                     <button class="btn btn-primary" onclick="sendOTP()">Send OTP</button>
 
                     <div class="mt-2" style="font-size: 0.9rem;">
@@ -1262,7 +1322,10 @@
         /**
          * Citizen Auth Flow 
          */
-        function sendOTP() {
+        /**
+         * Firebase Phone Auth — Send OTP
+         */
+        async function sendOTP() {
             const phone = document.getElementById('login-phone').value.trim();
             if (phone.length !== 10 || !/^\d+$/.test(phone)) {
                 alert("Please enter a valid 10-digit mobile number.");
@@ -1270,38 +1333,95 @@
             }
 
             currentAuthPhone = phone;
-            // Generate mock OTP
-            generatedOTPCode = Math.floor(100000 + Math.random() * 900000).toString();
 
-            document.getElementById('display-phone').textContent = phone;
-            const mockOtpBox = document.getElementById('mock-otp-box');
-            mockOtpBox.style.display = 'block';
-            mockOtpBox.innerHTML = `Tests Mode Active: Insert OTP <b style="font-size:1.2rem;">${generatedOTPCode}</b>`;
+            const btn = document.querySelector('#login-phone-step .btn-primary');
+            btn.disabled = true;
+            btn.textContent = "Sending OTP…";
 
-            document.getElementById('login-phone-step').classList.add('hidden');
-            document.getElementById('login-otp-step').classList.remove('hidden');
+            try {
+                // Init reCAPTCHA only once
+                if (!window.recaptchaVerifier) {
+                    window.recaptchaVerifier = new window._RecaptchaVerifier(
+                        window._auth,
+                        'recaptcha-container',
+                        { size: 'normal' }
+                    );
+                }
+
+                const confirmation = await window._signInWithPhoneNumber(
+                    window._auth,
+                    "+91" + phone,
+                    window.recaptchaVerifier
+                );
+                window.confirmationResult = confirmation;
+
+                document.getElementById('display-phone').textContent = phone;
+                document.getElementById('login-phone-step').classList.add('hidden');
+                document.getElementById('login-otp-step').classList.remove('hidden');
+
+                alert("OTP Sent ✅");
+            } catch (err) {
+                console.error("sendOTP error:", err);
+                alert("Failed to send OTP: " + err.message);
+                // Reset reCAPTCHA on error so user can retry
+                if (window.recaptchaVerifier) {
+                    window.recaptchaVerifier.clear();
+                    window.recaptchaVerifier = null;
+                }
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "Send OTP";
+            }
         }
 
-        function verifyOTP() {
+        /**
+         * Firebase Phone Auth — Verify OTP
+         */
+        async function verifyOTP() {
             const otp = document.getElementById('login-otp').value.trim();
-            if (otp !== generatedOTPCode) {
-                alert("Invalid OTP!");
+            if (!otp || otp.length !== 6) {
+                alert("Please enter the 6-digit OTP.");
                 return;
             }
 
-            // Check if user exists
-            const existingUser = DB.findCitizenByPhone(currentAuthPhone);
-            if (existingUser) {
-                // Login
-                currentUser = existingUser;
-                DB.set('currentUser', currentUser);
-                updateNav();
-                switchMode('citizen-dashboard');
-                loadCitizenApplications();
-            } else {
-                // Go to registration
-                document.getElementById('reg-phone').value = currentAuthPhone;
-                switchMode('register-screen');
+            const btn = document.querySelector('#login-otp-step .btn-primary');
+            btn.disabled = true;
+            btn.textContent = "Verifying…";
+
+            try {
+                const result = await window.confirmationResult.confirm(otp);
+                const firebaseUser = result.user;
+                console.log("Firebase Auth Success:", firebaseUser);
+
+                // Route: lookup user in Firestore by phone
+                try {
+                    const q = window.query(
+                        window.collection(window.db, "users"),
+                        window.where("phone", "==", currentAuthPhone)
+                    );
+                    const snap = await window.getDocs(q);
+                    if (!snap.empty) {
+                        const userData = { id: snap.docs[0].id, ...snap.docs[0].data() };
+                        currentUser = userData;
+                        DB.set('currentUser', currentUser);
+                        updateNav();
+                        switchMode('citizen-dashboard');
+                        loadCitizenApplications();
+                    } else {
+                        document.getElementById('reg-phone').value = currentAuthPhone;
+                        switchMode('register-screen');
+                    }
+                } catch (e) {
+                    console.error('User lookup failed:', e);
+                    document.getElementById('reg-phone').value = currentAuthPhone;
+                    switchMode('register-screen');
+                }
+            } catch (err) {
+                console.error("verifyOTP error:", err);
+                alert("Invalid OTP. Please try again.");
+            } finally {
+                btn.disabled = false;
+                btn.textContent = "Verify OTP";
             }
         }
 
@@ -1310,6 +1430,11 @@
             document.getElementById('login-otp-step').classList.add('hidden');
             document.getElementById('login-phone').value = '';
             document.getElementById('login-otp').value = '';
+            // Reset reCAPTCHA so it renders fresh next time
+            if (window.recaptchaVerifier) {
+                window.recaptchaVerifier.clear();
+                window.recaptchaVerifier = null;
+            }
         }
 
         function registerUser() {
@@ -1333,55 +1458,85 @@
             btn.textContent = "Processing...";
             btn.disabled = true;
 
-            setTimeout(() => {
-                const newUser = DB.saveUser({
-                    phone: currentAuthPhone,
-                    name,
-                    aadhar,
-                    district,
-                    address,
-                    role: 'citizen'
+            (async () => {
+                try {
+                    const docRef = await window.addDoc(window.collection(window.db, "users"), {
+                        phone: currentAuthPhone,
+                        name,
+                        aadhar,
+                        district,
+                        address,
+                        role: 'citizen',
+                        createdAt: new Date().toISOString()
+                    });
+
+                    currentUser = { id: docRef.id, phone: currentAuthPhone, name, aadhar, district, address, role: 'citizen' };
+                    DB.set('currentUser', currentUser);
+                    updateNav();
+                    switchMode('citizen-dashboard');
+                    loadCitizenApplications();
+                } catch (err) {
+                    console.error('Registration failed:', err);
+                    alert('Registration failed: ' + err.message);
+                } finally {
+                    btn.textContent = "Complete Registration";
+                    btn.disabled = false;
+                }
+            })();
+        }
+
+        /**
+         * Firestore: Load all applications and log them
+         */
+        async function loadApplications() {
+            try {
+                const querySnapshot = await window.getDocs(window.collection(window.db, "applications"));
+                querySnapshot.forEach((doc) => {
+                    console.log("Firestore Application:", doc.id, doc.data());
                 });
-
-                currentUser = newUser;
-                DB.set('currentUser', currentUser);
-                updateNav();
-                switchMode('citizen-dashboard');
-                loadCitizenApplications();
-
-                btn.textContent = "Complete Registration";
-                btn.disabled = false;
-            }, 1000);
+            } catch (err) {
+                console.error("Failed to load applications from Firestore:", err);
+            }
         }
 
         /**
          * Citizen Portal logic
          */
-        function loadCitizenApplications() {
-            const apps = DB.getApplications().filter(a => a.userId === currentUser.id);
+        async function loadCitizenApplications() {
             const listEl = document.getElementById('citizen-app-list');
             const emptyEl = document.getElementById('citizen-empty-state');
+            listEl.innerHTML = '<p style="text-align:center; color:#999; padding:2rem;">Loading...</p>';
 
-            apps.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
+            try {
+                const q = window.query(
+                    window.collection(window.db, "applications"),
+                    window.where("phone", "==", currentUser.phone)
+                );
+                const snap = await window.getDocs(q);
+                const apps = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                apps.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
 
-            if (apps.length === 0) {
-                listEl.innerHTML = '';
-                emptyEl.classList.remove('hidden');
-            } else {
-                emptyEl.classList.add('hidden');
-                listEl.innerHTML = apps.map(app => `
-                    <div class="app-item" onclick="viewApplicationCitizen('${app.id}')">
-                        <div class="app-info">
-                            <h4>${app.calamityType} Relief Claim</h4>
-                            <p>Submitted: ${new Date(app.submittedAt).toLocaleDateString()}</p>
-                            <p style="font-size:0.8rem; margin-top:4px; opacity:0.7;">App ID: ${app.id.substring(2, 10).toUpperCase()}</p>
+                if (apps.length === 0) {
+                    listEl.innerHTML = '';
+                    emptyEl.classList.remove('hidden');
+                } else {
+                    emptyEl.classList.add('hidden');
+                    listEl.innerHTML = apps.map(app => `
+                        <div class="app-item" onclick="viewApplicationCitizen('${app.id}')">
+                            <div class="app-info">
+                                <h4>${app.type || app.calamityType} Relief Claim</h4>
+                                <p>Submitted: ${new Date(app.submittedAt).toLocaleDateString()}</p>
+                                <p style="font-size:0.8rem; margin-top:4px; opacity:0.7;">App ID: ${app.id.substring(0,8).toUpperCase()}</p>
+                            </div>
+                            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:0.5rem;">
+                                <span class="status ${app.status}">${app.status}</span>
+                            </div>
                         </div>
-                        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:0.5rem;">
-                            <span class="status ${app.status}">${app.status}</span>
-                            <button class="btn btn-link" style="font-size:0.75rem; text-decoration:none; color:var(--text-muted); padding:2px 8px; border:1px solid #eee; border-radius:4px;" onclick="event.stopPropagation(); downloadReceipt('${app.id}')">📥 Receipt</button>
-                        </div>
-                    </div>
-                `).join('');
+                    `).join('');
+                }
+            } catch (err) {
+                console.error('loadCitizenApplications error:', err);
+                listEl.innerHTML = '<p style="text-align:center;color:var(--danger);">Failed to load. Check connection.</p>';
             }
         }
 
@@ -1495,8 +1650,29 @@
             btn.textContent = "Submitting Securely...";
             btn.disabled = true;
 
-            const finishSubmit = (appObj) => {
+            const finishSubmit = async (appObj) => {
                 DB.saveApplication(appObj);
+
+                // Save to Firestore
+                try {
+                    await window.addDoc(window.collection(window.db, "applications"), {
+                        name:      currentUser.name,
+                        phone:     currentUser.phone,
+                        type:      appObj.calamityType,
+                        date:      appObj.calamityDate,
+                        location:  appObj.calamityLocation,
+                        status:    "pending",
+                        district:  currentUser.district,
+                        bankName:  appObj.bankName,
+                        bankAcc:   appObj.bankAccountNumber,
+                        bankIFSC:  appObj.bankIFSC,
+                        latitude:  appObj.latitude  || null,
+                        longitude: appObj.longitude || null,
+                        submittedAt: new Date().toISOString()
+                    });
+                } catch (err) {
+                    console.error("Firestore save failed:", err);
+                }
 
                 // clear form
                 ['app-calamity', 'app-date', 'app-location', 'app-desc',
@@ -1573,19 +1749,18 @@
             }
         }
 
-        function loadAdminDashboard() {
-            const apps = DB.getApplications();
+        async function loadAdminDashboard() {
+            try {
+                const snap = await window.getDocs(window.collection(window.db, "applications"));
+                const apps = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-            const total = apps.length;
-            const pending = apps.filter(a => a.status === 'pending').length;
-            const approved = apps.filter(a => a.status === 'approved').length;
-            const rejected = apps.filter(a => a.status === 'rejected').length;
-
-            document.getElementById('stat-total').textContent = total;
-            document.getElementById('stat-pending').textContent = pending;
-            document.getElementById('stat-approved').textContent = approved;
-            document.getElementById('stat-rejected').textContent = rejected;
-
+                document.getElementById('stat-total').textContent    = apps.length;
+                document.getElementById('stat-pending').textContent  = apps.filter(a => a.status === 'pending').length;
+                document.getElementById('stat-approved').textContent = apps.filter(a => a.status === 'approved').length;
+                document.getElementById('stat-rejected').textContent = apps.filter(a => a.status === 'rejected').length;
+            } catch (err) {
+                console.error('loadAdminDashboard stats error:', err);
+            }
             loadAdminApplications();
             loadAdminUsers();
         }
@@ -1604,53 +1779,69 @@
             }
         }
 
-        function loadAdminUsers() {
-            const users = DB.getUsers().filter(u => u.role === 'citizen');
-            document.getElementById('stat-total-users').textContent = users.length;
-
+        async function loadAdminUsers() {
             const listEl = document.getElementById('admin-user-list');
-            if (users.length === 0) {
-                listEl.innerHTML = '<p class="text-center text-muted mt-2">No users registered yet.</p>';
-            } else {
-                listEl.innerHTML = users.map(u => `
-                    <div class="app-item" style="cursor: default;">
-                        <div class="app-info">
-                            <h4>${u.name}</h4>
-                            <p>${u.phone} • Aadhar: ${maskAadhar(u.aadhar)} • ${u.district}</p>
-                            <p style="font-size:0.8rem; margin-top:0.3rem; opacity:0.8;">Address: ${u.address}</p>
+            listEl.innerHTML = '<p style="text-align:center;color:#999;padding:1rem;">Loading...</p>';
+            try {
+                const q = window.query(window.collection(window.db, "users"), window.where("role", "==", "citizen"));
+                const snap = await window.getDocs(q);
+                const users = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                document.getElementById('stat-total-users').textContent = users.length;
+
+                if (users.length === 0) {
+                    listEl.innerHTML = '<p class="text-center text-muted mt-2">No users registered yet.</p>';
+                } else {
+                    listEl.innerHTML = users.map(u => `
+                        <div class="app-item" style="cursor:default;">
+                            <div class="app-info">
+                                <h4>${u.name}</h4>
+                                <p>${u.phone} • Aadhar: ${maskAadhar(u.aadhar)} • ${u.district}</p>
+                                <p style="font-size:0.8rem; margin-top:0.3rem; opacity:0.8;">Address: ${u.address}</p>
+                            </div>
                         </div>
-                    </div>
-                `).join('');
+                    `).join('');
+                }
+            } catch (err) {
+                console.error('loadAdminUsers error:', err);
+                listEl.innerHTML = '<p style="color:var(--danger);text-align:center;">Failed to load users.</p>';
             }
         }
 
-        function loadAdminApplications() {
+        // Cache for admin app list (populated by loadAdminApplications)
+        window._adminAppsCache = [];
+
+        async function loadAdminApplications() {
             const filter = document.getElementById('admin-filter').value;
-            let apps = DB.getApplications();
-
-            if (filter !== 'all') {
-                apps = apps.filter(a => a.status === filter);
-            }
-
-            apps.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
-
             const listEl = document.getElementById('admin-app-list');
             const emptyEl = document.getElementById('admin-empty-state');
+            listEl.innerHTML = '<p style="text-align:center;color:#999;padding:1rem;">Loading...</p>';
 
-            if (apps.length === 0) {
-                listEl.innerHTML = '';
-                emptyEl.classList.remove('hidden');
-            } else {
-                emptyEl.classList.add('hidden');
-                listEl.innerHTML = apps.map(app => `
-                    <div class="app-item" onclick="openReviewModal('${app.id}')">
-                        <div class="app-info">
-                            <h4>${app.applicantName} - ${app.calamityType}</h4>
-                            <p>${app.district} • Submitted: ${new Date(app.submittedAt).toLocaleDateString()}</p>
+            try {
+                const snap = await window.getDocs(window.collection(window.db, "applications"));
+                let apps = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                window._adminAppsCache = apps; // cache for openReviewModal
+
+                if (filter !== 'all') apps = apps.filter(a => a.status === filter);
+                apps.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
+
+                if (apps.length === 0) {
+                    listEl.innerHTML = '';
+                    emptyEl.classList.remove('hidden');
+                } else {
+                    emptyEl.classList.add('hidden');
+                    listEl.innerHTML = apps.map(app => `
+                        <div class="app-item" onclick="openReviewModal('${app.id}')">
+                            <div class="app-info">
+                                <h4>${app.name || app.applicantName} - ${app.type || app.calamityType}</h4>
+                                <p>${app.district} • Submitted: ${new Date(app.submittedAt).toLocaleDateString()}</p>
+                            </div>
+                            <span class="status ${app.status}">${app.status}</span>
                         </div>
-                        <span class="status ${app.status}">${app.status}</span>
-                    </div>
-                `).join('');
+                    `).join('');
+                }
+            } catch (err) {
+                console.error('loadAdminApplications error:', err);
+                listEl.innerHTML = '<p style="color:var(--danger);text-align:center;">Failed to load applications.</p>';
             }
         }
 
@@ -1709,7 +1900,7 @@
                     }
                 });
 
-                const apps = DB.getApplications();
+                const apps = window._adminAppsCache || [];
                 apps.forEach(app => {
                     if (app.latitude && app.longitude) {
                         let markerColor = 'blue';
@@ -1746,8 +1937,14 @@
          */
         function openReviewModal(appId) {
             viewingAppId = appId;
-            const app = DB.getApplications().find(a => a.id === appId);
+            const app = (window._adminAppsCache || []).find(a => a.id === appId);
             if (!app) return;
+            // Normalise field names (Firestore uses type/name, local DB uses calamityType/applicantName)
+            app.calamityType     = app.calamityType     || app.type;
+            app.applicantName    = app.applicantName    || app.name;
+            app.calamityDate     = app.calamityDate     || app.date;
+            app.calamityLocation = app.calamityLocation || app.location;
+            app.documents        = app.documents        || [];
 
             const detailsEl = document.getElementById('modal-app-details');
 
@@ -1902,29 +2099,33 @@
             viewingAppId = null;
         }
 
-        function submitReview(newStatus) {
+        async function submitReview(newStatus) {
             if (!viewingAppId) return;
-            const comments = document.getElementById('review-comments').value.trim();
+            const comments      = document.getElementById('review-comments').value.trim();
             const photosVerified = document.getElementById('review-photos-verified').checked;
 
             if (newStatus === 'approved' && !photosVerified) {
                 alert("Please verify all submitted photos before approving.");
                 return;
             }
-
             if (newStatus === 'rejected' && !comments) {
                 alert("Please provide official comments for rejecting an application.");
                 return;
             }
 
-            DB.updateApplication(viewingAppId, {
-                status: newStatus,
-                adminComments: comments,
-                reviewedAt: new Date().toISOString()
-            });
-
-            closeModal('review-modal');
-            loadAdminDashboard();
+            try {
+                const appDocRef = window.doc(window.db, "applications", viewingAppId);
+                await window.updateDoc(appDocRef, {
+                    status:        newStatus,
+                    adminComments: comments,
+                    reviewedAt:    new Date().toISOString()
+                });
+                closeModal('review-modal');
+                loadAdminDashboard();
+            } catch (err) {
+                console.error('submitReview error:', err);
+                alert('Failed to update: ' + err.message);
+            }
         }
 
         function systemReset() {
@@ -1989,6 +2190,48 @@
             &copy; 2026 Government of Gujarat. All Rights Reserved. Designed for Swift Relief Distribution.
         </div>
     </footer>
+
+    <script>
+        async function registerUser() {
+            const name     = document.getElementById('reg-name').value.trim();
+            const phone    = document.getElementById('reg-phone').value.trim();
+            const district = document.getElementById('reg-district').value;
+
+            if (!name || !phone || !district) {
+                alert("Please fill in all required fields.");
+                return;
+            }
+
+            // Check consent checkbox
+            const consent = document.getElementById('reg-consent');
+            if (consent && !consent.checked) {
+                alert("Please accept the Terms & Conditions to continue.");
+                return;
+            }
+
+            const btn = document.getElementById('reg-submit-btn');
+            const originalText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = "Registering…";
+
+            try {
+                await window.addDoc(window.collection(window.db, "users"), {
+                    name:      name,
+                    phone:     phone,
+                    district:  district,
+                    createdAt: new Date().toISOString()
+                });
+
+                alert("User Registered Successfully ✅");
+            } catch (err) {
+                console.error("Registration error:", err);
+                alert("Registration failed. Please try again.\n" + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = originalText;
+            }
+        }
+    </script>
 </body>
 
 </html>
